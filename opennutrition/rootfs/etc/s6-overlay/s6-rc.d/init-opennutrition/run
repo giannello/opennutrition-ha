@@ -1,0 +1,109 @@
+#!/command/with-contenv bashio
+# shellcheck shell=bash
+# shellcheck source=/usr/local/lib/opennutrition/config.sh
+source /usr/local/lib/opennutrition/config.sh
+
+bashio::log.info "Initializing OpenNutrition configuration..."
+
+mkdir -p /data/uploads /etc/nginx/servers
+
+DATABASE_URL="$(opennutrition_db_url)" || bashio::exit.nok "Could not build DATABASE_URL from the database options"
+export DATABASE_URL
+
+# The app applies Drizzle migrations on start (AUTO_MIGRATE=true). Wait here so
+# a database that is still booting does not become an app crash loop.
+db_ready=false
+for ((attempt = 1; attempt <= 60; attempt++)); do
+    if PGCONNECT_TIMEOUT=5 psql -v ON_ERROR_STOP=1 -Atqc 'select 1' "${DATABASE_URL}" >/dev/null 2>&1; then
+        db_ready=true
+        break
+    fi
+    if ((attempt == 1 || attempt % 15 == 0)); then
+        bashio::log.info "Waiting for Postgres at $(bashio::config 'db_host' 'db21ed7f-postgres-latest'):$(bashio::config 'db_port' '5432')..."
+    fi
+    sleep 2
+done
+
+if [[ "${db_ready}" != true ]]; then
+    bashio::exit.nok "Postgres did not become ready in time. Check db_host, db_port, db_name, db_user and db_password, and make sure the Postgres app is started."
+fi
+
+bashio::log.info "Postgres connection ready; migrations are applied by the app on start."
+
+# Ingress server: only the Home Assistant Supervisor may reach it.
+cat > /etc/nginx/servers/ingress.conf << 'NGINX'
+server {
+    listen 0.0.0.0:8099 default_server;
+
+    include /etc/nginx/includes/server_params.conf;
+    include /etc/nginx/includes/proxy_params.conf;
+
+    allow   172.30.32.2;
+    allow   127.0.0.1;
+    allow   ::1;
+    deny    all;
+
+    # The Supervisor is the only allowed client, so keep its forwarded chain.
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    location / {
+        proxy_pass http://backend;
+    }
+}
+NGINX
+
+# Direct server on port 3006, reachable from the host/network once the port is
+# published. No allow/deny guard: this is the address phones and reverse
+# proxies use. The app handles all paths, including static assets.
+rm -f /etc/nginx/servers/direct.conf
+
+if bashio::config.true 'ssl'; then
+    CERTFILE="$(bashio::config 'certfile' 'fullchain.pem')"
+    KEYFILE="$(bashio::config 'keyfile' 'privkey.pem')"
+
+    if [[ -f "/ssl/${CERTFILE}" && -f "/ssl/${KEYFILE}" ]]; then
+        bashio::log.info "Direct access on 3006 enabled with SSL"
+        cat > /etc/nginx/servers/direct.conf << NGINX
+server {
+    listen 3006 ssl;
+    http2 on;
+
+    include /etc/nginx/includes/server_params.conf;
+    include /etc/nginx/includes/proxy_params.conf;
+
+    # This port is reached directly, so never trust a client-supplied chain.
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+
+    include /etc/nginx/includes/ssl_params.conf;
+
+    ssl_certificate /ssl/${CERTFILE};
+    ssl_certificate_key /ssl/${KEYFILE};
+
+    location / {
+        proxy_pass http://backend;
+    }
+}
+NGINX
+    else
+        bashio::log.error "SSL enabled but /ssl/${CERTFILE} or /ssl/${KEYFILE} is missing; direct access on 3006 disabled"
+    fi
+else
+    bashio::log.info "Direct access on 3006 enabled (plain HTTP; put it behind TLS before exposing it publicly)"
+    cat > /etc/nginx/servers/direct.conf << 'NGINX'
+server {
+    listen 3006;
+
+    include /etc/nginx/includes/server_params.conf;
+    include /etc/nginx/includes/proxy_params.conf;
+
+    # This port is reached directly, so never trust a client-supplied chain.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    location / {
+        proxy_pass http://backend;
+    }
+}
+NGINX
+fi

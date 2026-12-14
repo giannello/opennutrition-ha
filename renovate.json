@@ -1,0 +1,19 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "docker:pinDigests", "helpers:pinGitHubActionDigests"],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions", "dockerfile"],
+      "addLabels": ["dependencies"]
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["ghcr.io/duartesantos8/opennutrition"],
+      "groupName": "openNutrition upstream image",
+      "groupSlug": "opennutrition-upstream-image",
+      "separateMajorMinor": false,
+      "separateMinorPatch": false
+    }
+  ]
+}

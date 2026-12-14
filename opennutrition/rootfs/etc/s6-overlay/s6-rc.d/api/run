@@ -1,0 +1,43 @@
+#!/command/with-contenv bashio
+# shellcheck shell=bash
+# shellcheck source=/usr/local/lib/opennutrition/config.sh
+source /usr/local/lib/opennutrition/config.sh
+
+bashio::log.info "Starting OpenNutrition..."
+
+DATABASE_URL="$(opennutrition_db_url)" || bashio::exit.nok "Could not build DATABASE_URL from the database options"
+export DATABASE_URL
+export APP_URL="$(bashio::config 'app_url' 'http://homeassistant.local:8123')"
+export REGISTRATION_OPEN="$(opennutrition_bool 'registration_open')"
+export LOGIN_REQUIRED="$(opennutrition_bool 'login_required')"
+export SESSION_DAYS="$(bashio::config 'session_days' '30')"
+
+RP_ID="$(bashio::config 'rp_id' '')"
+if [[ -n "${RP_ID}" ]]; then
+    export RP_ID
+else
+    unset RP_ID
+fi
+
+# Only Open Food Facts is enabled. No bundled seed, no importer, no live USDA
+# or NIH supplement search: barcodes and explicit searches use OFF.
+export OFF_ENABLED="$(opennutrition_bool 'off_enabled')"
+export OFF_USER_AGENT="$(bashio::config 'off_user_agent' 'openNutrition Home Assistant add-on')"
+export USDA_ENABLED=false
+export DSLD_ENABLED=false
+
+export MAX_UPLOAD_MB="$(bashio::config 'max_upload_mb' '10')"
+export UPLOAD_DIR=/data/uploads
+
+# The standalone server runs behind nginx, uses the upstream graceful SIGTERM
+# handler, and applies migrations on start.
+export TRUST_PROXY=true
+export AUTO_MIGRATE=true
+export NEXT_MANUAL_SIG_HANDLE=true
+export NEXT_TELEMETRY_DISABLED=1
+export NODE_ENV=production
+export PORT=3000
+export HOSTNAME=0.0.0.0
+
+cd /app || bashio::exit.nok "The OpenNutrition app files are missing from the image"
+exec node server.js

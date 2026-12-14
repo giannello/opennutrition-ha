@@ -1,0 +1,4 @@
+# Alpine packages follow the pinned base image; restart the app after a base
+# image update instead of pinning every package here.
+ignored:
+  - DL3018

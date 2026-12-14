@@ -1,0 +1,71 @@
+configuration:
+  db_host:
+    name: Postgres host
+    description: >-
+      Internal hostname of the Postgres app on the Home Assistant network.
+      The default is the hostname of alexbelgium's Postgres 17 add-on.
+  db_port:
+    name: Postgres port
+    description: Port of the Postgres app. The bundled Postgres app uses 5432.
+  db_name:
+    name: Database name
+    description: Create this database in Postgres before starting the app for the first time.
+  db_user:
+    name: Database user
+    description: Create this user in Postgres before starting the app for the first time.
+  db_password:
+    name: Database password
+    description: Password for the database user. Must match the Postgres app configuration.
+  db_ssl:
+    name: Database TLS
+    description: >-
+      Use disable for a local Postgres app on the Home Assistant network, or
+      require when the database requires TLS.
+  app_url:
+    name: App URL
+    description: >-
+      Full origin users see in the browser, including scheme and port, for
+      example https://homeassistant.local:8123. Passkeys are bound to it.
+  rp_id:
+    name: Passkey domain
+    description: >-
+      Optional bare hostname for passkeys, without scheme or port. Leave empty
+      to derive it from App URL. Set the same value on sibling apps to share
+      passkeys.
+  registration_open:
+    name: Allow new accounts
+    description: Let new users create an account. Turn off for invite-only access.
+  login_required:
+    name: Require sign-in
+    description: >-
+      Keep this on unless the app is reachable only from your own network or
+      VPN. Turning it off makes whoever reaches the app the single user.
+  session_days:
+    name: Session length
+    description: Number of days a sign-in session stays valid.
+  off_enabled:
+    name: Open Food Facts lookups
+    description: >-
+      Fetch packaged products by barcode and from explicit searches the first
+      time they are used, then store them in your database with attribution.
+  off_user_agent:
+    name: Open Food Facts user agent
+    description: >-
+      Descriptive contact string sent to Open Food Facts. Put a real contact
+      address here so the provider can reach you if traffic is a problem.
+  max_upload_mb:
+    name: Maximum photo size
+    description: Largest meal photo accepted by the app, in megabytes.
+  ssl:
+    name: Enable TLS on port 3006
+    description: >-
+      Serve the direct access port over HTTPS using a certificate and key from
+      the Home Assistant SSL folder. Ingress is not affected.
+  certfile:
+    name: Certificate file
+    description: Certificate file name inside the Home Assistant SSL folder.
+  keyfile:
+    name: Private key file
+    description: Private key file name inside the Home Assistant SSL folder.
+network:
+  3006/tcp: Direct web access for phones, camera upload, and reverse proxies

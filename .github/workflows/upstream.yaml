@@ -1,0 +1,50 @@
+name: Check upstream openNutrition release
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: Compare with the upstream release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Open an issue when upstream is newer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          current="$(sed -n 's/^ARG OPENNUTRITION_VERSION=//p' opennutrition/Dockerfile | head -n1 | tr -d '[:space:]')"
+          latest="$(gh api repos/DuarteSantos8/openNutrition/releases/latest --jq '.tag_name' | sed 's/^v//')"
+          if [[ -z "${current}" || -z "${latest}" ]]; then
+            echo "::error::Could not read the current or latest openNutrition version"
+            exit 1
+          fi
+          echo "Current: ${current}; latest: ${latest}"
+          if [[ "${current}" == "${latest}" ]]; then
+            echo "Already on the latest upstream release."
+            exit 0
+          fi
+          newest="$(printf '%s\n%s\n' "${current}" "${latest}" | sort -V | tail -n1)"
+          if [[ "${newest}" != "${latest}" ]]; then
+            echo "No newer upstream release."
+            exit 0
+          fi
+          title="Upstream openNutrition ${latest} is available"
+          if gh issue list --state open --json title --jq '.[].title' | grep -Fxq "${title}"; then
+            echo "An open issue already tracks ${latest}."
+            exit 0
+          fi
+          body="$(printf '%s\n' \
+            "The Dockerfile packages openNutrition ${current}, but ${latest} is the latest upstream release." \
+            "Bump \`OPENNUTRITION_VERSION\` and its digest, change the first three parts of \`opennutrition/config.yaml\`, and add a new packaging revision.")"
+          gh issue create --title "${title}" --body "${body}"

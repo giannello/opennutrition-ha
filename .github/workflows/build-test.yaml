@@ -1,0 +1,227 @@
+name: Test build
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ARCHITECTURES: '["amd64", "aarch64"]'
+  IMAGE_NAME: opennutrition
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Read version and prepare matrix
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Read app version
+        id: version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version:[[:space:]]*//p' opennutrition/config.yaml | head -n1 | sed "s/[\"']//g" | tr -d '[:space:]')"
+          if [[ -z "${version}" ]]; then
+            echo "::error::Could not read version from opennutrition/config.yaml"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare build matrix
+        id: matrix
+        uses: home-assistant/builder/actions/prepare-multi-arch-matrix@7412f0023ea9b6e58e8bb5059f1660f51376f49a  # 2026.09.0
+        with:
+          architectures: ${{ env.ARCHITECTURES }}
+          image-name: ${{ env.IMAGE_NAME }}
+
+  build:
+    name: Build ${{ matrix.arch }} image without pushing
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Build image
+        uses: home-assistant/builder/actions/build-image@7412f0023ea9b6e58e8bb5059f1660f51376f49a  # 2026.09.0
+        with:
+          arch: ${{ matrix.arch }}
+          build-args: |
+            BUILD_REF=${{ github.sha }}
+            BUILD_REPOSITORY=${{ github.repository }}
+          context: opennutrition
+          container-registry-password: ${{ github.token }}
+          cosign: "false"
+          image: ${{ matrix.image }}
+          image-tags: ${{ needs.prepare.outputs.version }}
+          load: "true"
+          push: "false"
+          version: ${{ needs.prepare.outputs.version }}
+
+      - name: Check the runtime
+        shell: bash
+        run: |
+          version="$(docker run --rm --entrypoint node "${{ matrix.image }}:${{ needs.prepare.outputs.version }}" --version)"
+          echo "Node ${version}"
+          if [[ "${version}" != v24.* ]]; then
+            echo "::error::Expected Node 24, got ${version}"
+            exit 1
+          fi
+
+          docker run --rm --entrypoint sh "${{ matrix.image }}:${{ needs.prepare.outputs.version }}" -c \
+            'command -v nginx && command -v psql && test -f /app/server.js && test -d /app/drizzle'
+
+      - name: Prepare smoke-test data
+        shell: bash
+        run: |
+          mkdir -p smoke-data
+          cat > smoke-data/options.json <<'JSON'
+          {
+            "db_host": "opennutrition-postgres",
+            "db_port": 5432,
+            "db_name": "opennutrition",
+            "db_user": "opennutrition",
+            "db_password": "smoke-pass",
+            "db_ssl": "disable",
+            "app_url": "http://localhost:8123",
+            "rp_id": "localhost",
+            "registration_open": true,
+            "login_required": true,
+            "session_days": 30,
+            "off_enabled": true,
+            "off_user_agent": "opennutrition-addon-smoke-test",
+            "max_upload_mb": 10,
+            "ssl": false,
+            "certfile": "fullchain.pem",
+            "keyfile": "privkey.pem"
+          }
+          JSON
+
+      - name: Start Postgres and the app
+        shell: bash
+        run: |
+          docker network create --driver bridge opennutrition-smoke
+
+          docker run --detach --name opennutrition-postgres \
+            --network opennutrition-smoke \
+            -e POSTGRES_DB=opennutrition \
+            -e POSTGRES_USER=opennutrition \
+            -e POSTGRES_PASSWORD=smoke-pass \
+            postgres:17-alpine
+
+          for _ in $(seq 1 60); do
+            if docker exec opennutrition-postgres pg_isready -U opennutrition -d opennutrition >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          if ! docker exec opennutrition-postgres pg_isready -U opennutrition -d opennutrition; then
+            echo "::error::Postgres did not become ready"
+            docker logs opennutrition-postgres || true
+            exit 1
+          fi
+
+          docker run --detach --name opennutrition-smoke \
+            --network opennutrition-smoke \
+            --add-host supervisor:127.0.0.1 \
+            --publish 3000:3000 \
+            --publish 8099:8099 \
+            --publish 3006:3006 \
+            --volume "${PWD}/smoke-data:/data" \
+            --volume "${PWD}/.github/smoke/supervisor-mock.js:/mock-supervisor.js:ro" \
+            --entrypoint /bin/bash \
+            "${{ matrix.image }}:${{ needs.prepare.outputs.version }}" \
+            -c 'node /mock-supervisor.js & exec /init'
+
+      - name: Wait for the API and check ingress
+        shell: bash
+        run: |
+          healthy=false
+          body=""
+          for _ in $(seq 1 90); do
+            if body="$(curl -fsS http://127.0.0.1:3000/api/v1/health 2>/dev/null)"; then
+              healthy=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "${healthy}" != true ]]; then
+            echo "::error::The API did not become healthy within 90 seconds"
+            docker logs opennutrition-smoke || true
+            exit 1
+          fi
+          echo "${body}"
+          echo "${body}" | jq -e '.ok == true and .app == "openNutrition"'
+
+          docker exec opennutrition-smoke nginx -t
+
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8099/)"
+          if [[ "${code}" != "403" ]]; then
+            echo "::error::Ingress returned ${code}, expected 403 for a non-Supervisor client"
+            docker logs opennutrition-smoke || true
+            exit 1
+          fi
+
+      - name: Check direct access and OFF-only environment
+        shell: bash
+        run: |
+          headers="$(curl -sSI http://127.0.0.1:3006/)"
+          echo "${headers}"
+          if ! grep -qi '^x-frame-options: SAMEORIGIN' <<<"${headers}"; then
+            echo "::error::Direct access did not send X-Frame-Options: SAMEORIGIN"
+            exit 1
+          fi
+          if grep -qi '^x-frame-options: DENY' <<<"${headers}"; then
+            echo "::error::The upstream X-Frame-Options: DENY header leaked through nginx"
+            exit 1
+          fi
+
+          proc_env="$(docker exec opennutrition-smoke sh -c 'for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null; done' || true)"
+          for expected in \
+            'APP_URL=http://localhost:8123' \
+            'TRUST_PROXY=true' \
+            'AUTO_MIGRATE=true' \
+            'UPLOAD_DIR=/data/uploads' \
+            'MAX_UPLOAD_MB=10' \
+            'OFF_ENABLED=true' \
+            'OFF_USER_AGENT=opennutrition-addon-smoke-test' \
+            'USDA_ENABLED=false' \
+            'DSLD_ENABLED=false'; do
+            if ! grep -qx "${expected}" <<<"${proc_env}"; then
+              echo "::error::Missing expected environment: ${expected}"
+              exit 1
+            fi
+          done
+
+      - name: Stop the app and check the exit code
+        shell: bash
+        run: |
+          docker stop --time 30 opennutrition-smoke
+          code="$(docker inspect -f '{{.State.ExitCode}}' opennutrition-smoke)"
+          docker logs opennutrition-smoke
+          if [[ "${code}" != "0" ]]; then
+            echo "::error::The container exited with ${code}, expected 0 on SIGTERM"
+            exit 1
+          fi
+
+      - name: Clean up
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f opennutrition-smoke >/dev/null 2>&1 || true
+          docker rm -f opennutrition-postgres >/dev/null 2>&1 || true
+          docker network rm opennutrition-smoke >/dev/null 2>&1 || true
