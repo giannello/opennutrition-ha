@@ -47,7 +47,15 @@ jobs:
             exit 1
           fi
           # The sourced helper exists in the image, not on the runner.
-          shellcheck --shell=bash --external-sources --source-path=SCRIPTDIR --source-path=opennutrition/rootfs/usr/local/lib/opennutrition --source-path=opennutrition/rootfs/usr/local/lib --source-path=opennutrition/rootfs --exclude=SC2155 "${scripts[@]}"
+          shellcheck \
+            --shell=bash \
+            --external-sources \
+            --source-path=SCRIPTDIR \
+            --source-path=opennutrition/rootfs/usr/local/lib/opennutrition \
+            --source-path=opennutrition/rootfs/usr/local/lib \
+            --source-path=opennutrition/rootfs \
+            --exclude=SC2155 \
+            "${scripts[@]}"
 
       - name: Lint YAML
         uses: ibiqlik/action-yamllint@2576378a8e339169678f9939646ee3ee325e845c  # v3.1.1
