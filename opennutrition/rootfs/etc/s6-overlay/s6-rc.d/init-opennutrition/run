@@ -1,6 +1,6 @@
 #!/command/with-contenv bashio
 # shellcheck shell=bash
-# shellcheck source=/usr/local/lib/opennutrition/config.sh
+# shellcheck source=opennutrition/rootfs/usr/local/lib/opennutrition/config.sh
 source /usr/local/lib/opennutrition/config.sh
 
 bashio::log.info "Initializing OpenNutrition configuration..."

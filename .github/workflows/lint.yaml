@@ -47,10 +47,7 @@ jobs:
             exit 1
           fi
           # The sourced helper exists in the image, not on the runner.
-          sed -i 's|^source /usr/local/lib/opennutrition/config.sh$|source opennutrition/rootfs/usr/local/lib/opennutrition/config.sh|' \
-            opennutrition/rootfs/etc/s6-overlay/s6-rc.d/api/run \
-            opennutrition/rootfs/etc/s6-overlay/s6-rc.d/init-opennutrition/run
-          shellcheck --shell=bash --external-sources --exclude=SC2155 "${scripts[@]}"
+          shellcheck --shell=bash --external-sources --source-path=SCRIPTDIR --source-path=opennutrition/rootfs/usr/local/lib/opennutrition --source-path=opennutrition/rootfs/usr/local/lib --source-path=opennutrition/rootfs --exclude=SC2155 "${scripts[@]}"
 
       - name: Lint YAML
         uses: ibiqlik/action-yamllint@2576378a8e339169678f9939646ee3ee325e845c  # v3.1.1
