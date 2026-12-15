@@ -46,6 +46,10 @@ jobs:
             echo "::error::No shell scripts found"
             exit 1
           fi
+          # The sourced helper exists in the image, not on the runner.
+          sed -i 's|^source /usr/local/lib/opennutrition/config.sh$|source opennutrition/rootfs/usr/local/lib/opennutrition/config.sh|' \
+            opennutrition/rootfs/etc/s6-overlay/s6-rc.d/api/run \
+            opennutrition/rootfs/etc/s6-overlay/s6-rc.d/init-opennutrition/run
           shellcheck --shell=bash --external-sources --exclude=SC2155 "${scripts[@]}"
 
       - name: Lint YAML
